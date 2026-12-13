@@ -1,0 +1,42 @@
+[
+  {
+    "Modèle": "Régression logistique",
+    "Recall CV (5×5)": 0.775,
+    "F1 CV (5×5)": 0.704,
+    "AUC CV (5×5)": 0.744,
+    "Accuracy CV": 0.675,
+    "Écart-type Recall": 0.119
+  },
+  {
+    "Modèle": "Random Forest",
+    "Recall CV (5×5)": 0.622,
+    "F1 CV (5×5)": 0.625,
+    "AUC CV (5×5)": 0.734,
+    "Accuracy CV": 0.628,
+    "Écart-type Recall": 0.109
+  },
+  {
+    "Modèle": "Gradient Boosting",
+    "Recall CV (5×5)": 0.672,
+    "F1 CV (5×5)": 0.66,
+    "AUC CV (5×5)": 0.725,
+    "Accuracy CV": 0.658,
+    "Écart-type Recall": 0.125
+  },
+  {
+    "Modèle": "Voting (soft)",
+    "Recall CV (5×5)": 0.671,
+    "F1 CV (5×5)": 0.656,
+    "AUC CV (5×5)": 0.75,
+    "Accuracy CV": 0.649,
+    "Écart-type Recall": 0.117
+  },
+  {
+    "Modèle": "Stacking",
+    "Recall CV (5×5)": 0.671,
+    "F1 CV (5×5)": 0.654,
+    "AUC CV (5×5)": 0.742,
+    "Accuracy CV": 0.645,
+    "Écart-type Recall": 0.117
+  }
+]

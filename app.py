@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +20,6 @@ from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
     f1_score,
-    precision_score,
     recall_score,
     roc_auc_score,
     roc_curve,
@@ -38,6 +38,9 @@ st.set_page_config(
     page_icon="🩺",
     layout="wide",
 )
+
+_ST_VER = tuple(int(p) for p in st.__version__.split(".")[:2] if p.isdigit())
+STRETCH_KW = {"width": "stretch"} if _ST_VER >= (1, 50) else {"use_container_width": True}
 
 SEED = 42
 CAS_COLS = ["mas_cas", "mam_cas", "diarrhee_cas", "pneumonie_cas"]
@@ -82,11 +85,11 @@ def make_pre() -> ColumnTransformer:
     )
 
 
-def base_estimators():
+def base_models():
     return [
-        ("lr", Pipeline([("pre", make_pre()), ("m", LogisticRegression(max_iter=3000, class_weight="balanced", random_state=SEED))])),
-        ("rf", Pipeline([("pre", make_pre()), ("m", RandomForestClassifier(n_estimators=500, min_samples_leaf=3, class_weight="balanced", random_state=SEED))])),
-        ("gb", Pipeline([("pre", make_pre()), ("m", GradientBoostingClassifier(n_estimators=200, learning_rate=0.05, max_depth=2, subsample=0.8, random_state=SEED))])),
+        ("lr", LogisticRegression(max_iter=3000, class_weight="balanced", random_state=SEED)),
+        ("rf", RandomForestClassifier(n_estimators=200, min_samples_leaf=3, class_weight="balanced", random_state=SEED)),
+        ("gb", GradientBoostingClassifier(n_estimators=150, learning_rate=0.05, max_depth=2, subsample=0.8, random_state=SEED)),
     ]
 
 
@@ -146,34 +149,52 @@ def entrainer_et_evaluer(df_model: pd.DataFrame):
 
     modeles = {
         "Régression logistique": Pipeline([("pre", make_pre()), ("model", LogisticRegression(max_iter=3000, class_weight="balanced", random_state=SEED))]),
-        "Random Forest": Pipeline([("pre", make_pre()), ("model", RandomForestClassifier(n_estimators=500, min_samples_leaf=3, class_weight="balanced", random_state=SEED))]),
-        "Gradient Boosting": Pipeline([("pre", make_pre()), ("model", GradientBoostingClassifier(n_estimators=200, learning_rate=0.05, max_depth=2, subsample=0.8, random_state=SEED))]),
-        "Voting (soft)": VotingClassifier(estimators=base_estimators(), voting="soft"),
-        "Stacking": StackingClassifier(
-            estimators=base_estimators(),
-            final_estimator=LogisticRegression(max_iter=3000, class_weight="balanced", random_state=SEED),
-            cv=StratifiedKFold(5, shuffle=True, random_state=SEED),
-            stack_method="predict_proba",
+        "Random Forest": Pipeline([("pre", make_pre()), ("model", RandomForestClassifier(n_estimators=200, min_samples_leaf=3, class_weight="balanced", random_state=SEED))]),
+        "Gradient Boosting": Pipeline([("pre", make_pre()), ("model", GradientBoostingClassifier(n_estimators=150, learning_rate=0.05, max_depth=2, subsample=0.8, random_state=SEED))]),
+        "Voting (soft)": Pipeline([("pre", make_pre()), ("model", VotingClassifier(estimators=base_models(), voting="soft"))]),
+        "Stacking": Pipeline(
+            [
+                ("pre", make_pre()),
+                (
+                    "model",
+                    StackingClassifier(
+                        estimators=base_models(),
+                        final_estimator=LogisticRegression(max_iter=3000, class_weight="balanced", random_state=SEED),
+                        cv=StratifiedKFold(5, shuffle=True, random_state=SEED),
+                        stack_method="predict_proba",
+                    ),
+                ),
+            ]
         ),
     }
 
-    cv_rep = RepeatedStratifiedKFold(n_splits=5, n_repeats=5, random_state=SEED)
-    scoring = {"accuracy": "accuracy", "precision": "precision", "recall": "recall", "f1": "f1", "roc_auc": "roc_auc"}
+    cv_cache_path = Path(__file__).resolve().parent / "cv_results.json"
+    cv_rows = None
+    if cv_cache_path.exists():
+        try:
+            cv_rows = json.loads(cv_cache_path.read_text(encoding="utf-8"))
+        except Exception:
+            cv_rows = None
 
-    cv_rows, test_rows, fitted, roc_data = [], [], {}, {}
+    if cv_rows is None:
+        cv_rep = RepeatedStratifiedKFold(n_splits=5, n_repeats=5, random_state=SEED)
+        scoring = {"accuracy": "accuracy", "precision": "precision", "recall": "recall", "f1": "f1", "roc_auc": "roc_auc"}
+        cv_rows = []
+        for nom, pipe in modeles.items():
+            res = cross_validate(pipe, X_tr, y_tr, cv=cv_rep, scoring=scoring)
+            cv_rows.append(
+                {
+                    "Modèle": nom,
+                    "Recall CV (5×5)": round(float(res["test_recall"].mean()), 3),
+                    "F1 CV (5×5)": round(float(res["test_f1"].mean()), 3),
+                    "AUC CV (5×5)": round(float(res["test_roc_auc"].mean()), 3),
+                    "Accuracy CV": round(float(res["test_accuracy"].mean()), 3),
+                    "Écart-type Recall": round(float(res["test_recall"].std()), 3),
+                }
+            )
+
+    test_rows, fitted, roc_data = [], {}, {}
     for nom, pipe in modeles.items():
-        res = cross_validate(pipe, X_tr, y_tr, cv=cv_rep, scoring=scoring)
-        cv_rows.append(
-            {
-                "Modèle": nom,
-                "Recall CV (5×5)": round(float(res["test_recall"].mean()), 3),
-                "F1 CV (5×5)": round(float(res["test_f1"].mean()), 3),
-                "AUC CV (5×5)": round(float(res["test_roc_auc"].mean()), 3),
-                "Accuracy CV": round(float(res["test_accuracy"].mean()), 3),
-                "Écart-type Recall": round(float(res["test_recall"].std()), 3),
-            }
-        )
-
         pipe.fit(X_tr, y_tr)
         fitted[nom] = pipe
         pred = pipe.predict(X_te)
@@ -209,11 +230,12 @@ def entrainer_et_evaluer(df_model: pd.DataFrame):
     return cv_df, test_df, fitted, roc_data, imp_df, X_te, y_te, meilleur_nom
 
 
-raw_df, df_model, anomalies_df, seuil_letalite = charger_et_preparer()
-cv_df, test_df, fitted, roc_data, imp_df, X_te, y_te, meilleur_nom = entrainer_et_evaluer(df_model)
-
 st.title("Surveillance épidémiologique DSME (Sénégal)")
 st.caption("Outil d'aide à la prise de décision — Carte de données, combinaison de modèles et scoring régional")
+
+raw_df, df_model, anomalies_df, seuil_letalite = charger_et_preparer()
+with st.spinner("Chargement et entraînement des modèles en cours..."):
+    cv_df, test_df, fitted, roc_data, imp_df, X_te, y_te, meilleur_nom = entrainer_et_evaluer(df_model)
 
 tab1, tab2, tab3, tab4 = st.tabs(
     [
@@ -233,9 +255,9 @@ with tab1:
 
     st.subheader("Carte de Données (Data Card)")
     st.markdown(
-        """
+        f"""
 - **Source & granularité** : Données de surveillance DSME agrégées par **région et année** au Sénégal (`14` régions, `2015–2025`), portant sur 4 pathologies principales (*MAS*, *MAM*, *diarrhée*, *pneumonie*) ainsi que les décès maternels et néonatals.
-- **Construction de la cible** : `létalité = décès poolés / cas poolés` sur les pathologies documentées. Cible binaire `y_letalite_elevee = 1` si `létalité >= médiane (0,00371)`. Les `8` lignes sans donnée de décès sont écartées (`n = 133`, `67` élevées / `66` faibles = `50,4 %`).
+- **Construction de la cible** : `létalité = décès poolés / cas poolés` sur les pathologies documentées. Cible binaire `y_letalite_elevee = 1` si `létalité >= médiane ({seuil_letalite:.5f})`. Les `8` lignes sans donnée de décès sont écartées (`n = 133`, `67` élevées / `66` faibles = `50,4 %`).
 - **Prévention de fuite de données** : Les colonnes `*_deces` et `letalite` sont strictement exclues des variables d'entrée du modèle.
 - **Limites & éthique** : Échantillon agrégé modeste (`133` lignes) et hétérogénéité possible de déclaration entre régions. **Aide à la décision uniquement** : priorité donnée au **Rappel (Recall)** afin de limiter les faux négatifs.
         """
@@ -244,7 +266,7 @@ with tab1:
     col_a, col_b = st.columns([1.2, 1])
     with col_a:
         st.subheader("Erreurs de saisie détectées et écartées (> 100 × médiane)")
-        st.dataframe(anomalies_df, use_container_width=True, hide_index=True)
+        st.dataframe(anomalies_df, **STRETCH_KW, hide_index=True)
         st.subheader("Valeurs manquantes sur le jeu modélisé")
         audit_df = pd.DataFrame(
             {
@@ -256,16 +278,16 @@ with tab1:
                 ],
             }
         )
-        st.dataframe(audit_df, use_container_width=True, hide_index=True)
+        st.dataframe(audit_df, **STRETCH_KW, hide_index=True)
 
     with col_b:
         st.subheader("Distribution de la létalité")
         fig_hist = px.histogram(df_model, x="letalite", nbins=25, color="y_letalite_elevee", color_discrete_map={0: "#2E86AB", 1: "#D1495B"}, labels={"letalite": "Létalité", "y_letalite_elevee": "Classe"})
         fig_hist.add_vline(x=seuil_letalite, line_dash="dash", line_color="#111111")
-        st.plotly_chart(fig_hist, use_container_width=True)
+        st.plotly_chart(fig_hist, **STRETCH_KW)
 
     with st.expander("Voir un aperçu des données modélisées (`dsme_model`)"):
-        st.dataframe(df_model[["annee", "region"] + FEATS_NUM + ["letalite", "y_letalite_elevee"]].head(25), use_container_width=True, hide_index=True)
+        st.dataframe(df_model[["annee", "region"] + FEATS_NUM + ["letalite", "y_letalite_elevee"]].head(25), **STRETCH_KW, hide_index=True)
 
 with tab2:
     st.subheader("Carte géographique des régions du Sénégal")
@@ -282,7 +304,7 @@ with tab2:
     reg_stats["lon"] = reg_stats["region"].map(lambda r: SENEGAL_COORDS.get(r, (14.5, -14.5))[1])
     reg_stats["Risque_pct"] = (reg_stats["Part_risque_eleve"] * 100).round(1)
 
-    fig_map = px.scatter_mapbox(
+    fig_map = px.scatter_map(
         reg_stats,
         lat="lat",
         lon="lon",
@@ -294,11 +316,11 @@ with tab2:
         size_max=34,
         zoom=5.7,
         center={"lat": 14.35, "lon": -14.6},
-        mapbox_style="open-street-map",
+        map_style="open-street-map",
         labels={"Risque_pct": "% années à létalité élevée"},
     )
     fig_map.update_layout(margin={"r": 0, "t": 10, "l": 0, "b": 0}, height=440)
-    st.plotly_chart(fig_map, use_container_width=True)
+    st.plotly_chart(fig_map, **STRETCH_KW)
 
     col_left, col_right = st.columns(2)
     with col_left:
@@ -325,7 +347,7 @@ with tab2:
             hover_data=["Région", "Année"],
             color_discrete_map={"Létalité faible (0)": "#2E86AB", "Létalité élevée (1)": "#D1495B"},
         )
-        st.plotly_chart(fig_pca, use_container_width=True)
+        st.plotly_chart(fig_pca, **STRETCH_KW)
 
     with col_right:
         st.subheader("Corrélations de Spearman avec la létalité")
@@ -340,7 +362,7 @@ with tab2:
             labels={"x": "Corrélation Spearman ρ", "y": "Variable"},
         )
         fig_corr.update_layout(coloraxis_showscale=False)
-        st.plotly_chart(fig_corr, use_container_width=True)
+        st.plotly_chart(fig_corr, **STRETCH_KW)
 
     st.subheader("Coordonnées parallèles par classe")
     par_df = df_model[["mas_cas", "mam_cas", "diarrhee_cas", "pneumonie_cas", "cas_total", "ratio_pneumo_mas", "y_letalite_elevee"]].copy()
@@ -352,7 +374,7 @@ with tab2:
         color_continuous_scale=[(0.0, "#2E86AB"), (1.0, "#D1495B")],
         labels={"y_letalite_elevee": "Létalité élevée"},
     )
-    st.plotly_chart(fig_par, use_container_width=True)
+    st.plotly_chart(fig_par, **STRETCH_KW)
 
 with tab3:
     st.info(
@@ -363,10 +385,10 @@ with tab3:
     c_cv, c_test = st.columns(2)
     with c_cv:
         st.subheader("Validation croisée répétée 5×5 (Train)")
-        st.dataframe(cv_df, use_container_width=True, hide_index=True)
+        st.dataframe(cv_df, **STRETCH_KW, hide_index=True)
     with c_test:
         st.subheader("Évaluation finale sur le Test (n = 27)")
-        st.dataframe(test_df, use_container_width=True, hide_index=True)
+        st.dataframe(test_df, **STRETCH_KW, hide_index=True)
 
     c_roc, c_cm = st.columns([1.3, 1])
     with c_roc:
@@ -376,7 +398,7 @@ with tab3:
             fig_roc.add_trace(go.Scatter(x=fpr, y=tpr, mode="lines", name=f"{nom} (AUC={auc_val:.3f})"))
         fig_roc.add_trace(go.Scatter(x=[0, 1], y=[0, 1], mode="lines", line={"dash": "dash", "color": "grey"}, name="Aléatoire"))
         fig_roc.update_layout(xaxis_title="Taux de faux positifs", yaxis_title="Taux de vrais positifs (Recall)", height=400)
-        st.plotly_chart(fig_roc, use_container_width=True)
+        st.plotly_chart(fig_roc, **STRETCH_KW)
 
     with c_cm:
         st.subheader("Matrice de confusion")
@@ -390,11 +412,11 @@ with tab3:
             color_continuous_scale="Blues",
         )
         fig_cm.update_layout(coloraxis_showscale=False, height=340)
-        st.plotly_chart(fig_cm, use_container_width=True)
+        st.plotly_chart(fig_cm, **STRETCH_KW)
 
     st.subheader("Importance des variables (Random Forest)")
     fig_imp = px.bar(imp_df.iloc[::-1], x="Importance", y="Variable", orientation="h", color_discrete_sequence=["#2E86AB"])
-    st.plotly_chart(fig_imp, use_container_width=True)
+    st.plotly_chart(fig_imp, **STRETCH_KW)
 
 with tab4:
     st.subheader("Simulation régionale d'aide à la prise de décision")
